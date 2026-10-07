@@ -1,0 +1,47 @@
+# Credit card statement export. One profile serves every card from this issuer: the card is
+# identified by the last 4 digits of the masked account number, and you name it once.
+name = "cc-statement"
+version = 1
+family = "cc-statement"
+detect_headers = ["Trans Date", "Posting Date", "Merchant Name", "Reference Number", "Amount", "Type"]
+
+drop = ["Cardholder Name"]            # never stored
+
+[account]
+source = "keyed"
+col = "Account Number"
+key_regex = '(\d{4})\s*$'
+kind = "credit_card"
+
+[fields.txn_date]
+col = "Trans Date"
+parse = "date"
+fmt = "%m/%d/%Y"
+
+[fields.posted_date]
+col = "Posting Date"
+parse = "date"
+fmt = "%m/%d/%Y"
+
+[fields.description]
+col = "Merchant Name"
+clean = ["collapse_ws"]
+
+[fields.source_ref]
+col = "Reference Number"
+clean = ["strip"]
+
+[fields.bank_category]
+col = "Category"
+
+[fields.mcc]
+col = "MCC Code"
+
+[amount]
+col = "Amount"
+negative_means = "credit"             # payments are written ($1,234.00); cross-checked against Type
+
+[direction]
+col = "Type"
+debit = ["Debit"]
+credit = ["Credit"]

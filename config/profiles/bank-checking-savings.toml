@@ -1,0 +1,39 @@
+# Checking and savings exports share one layout; the account comes from the "Account Name" column.
+name = "bank-checking-savings"
+version = 1
+family = "bank-dda"
+detect_headers = ["Account Name", "Processed Date", "Description", "Credit or Debit", "Amount"]
+
+[account]
+source = "column"
+col = "Account Name"
+
+[fields.posted_date]
+col = "Processed Date"
+parse = "date"
+fmt = "%Y-%m-%d"
+
+# The real purchase/effective date is buried in the description; fall back to the processed date.
+[fields.txn_date]
+col = "Description"
+extract = ['CARD#\s*\d+\s+(\d\d/\d\d/\d\d)\b', 'EFF DATE:\s*(\d\d/\d\d/\d\d)\b']
+parse = "date"
+fmt = "%m/%d/%y"
+fallback = "posted_date"
+
+[fields.description]
+col = "Description"
+clean = ["collapse_ws"]
+
+# POS purchases end with a unique reference; other row types simply have none.
+[fields.source_ref]
+col = "Description"
+extract = ['POS DEB\s+([A-Z0-9]+)\s*$']
+
+[amount]
+col = "Amount"            # unsigned in this export; the direction column decides the sign
+
+[direction]
+col = "Credit or Debit"
+debit = ["Debit"]
+credit = ["Credit"]

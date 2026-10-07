@@ -1,0 +1,22 @@
+# Your hand-labelled history (Date, Cleaned_Description, Amount, Balance, Category).
+# Amounts are signed as written (negative = money out). You're asked which account the file is.
+# "Balance" and your old "Category" labels are kept under extras, so they can seed rules later.
+name = "legacy-seed"
+version = 1
+detect_headers = ["Date", "Cleaned_Description", "Amount", "Balance", "Category"]
+
+[account]
+source = "prompt"
+kind = "checking"
+
+[fields.txn_date]
+col = "Date"
+parse = "date"
+fmt = "%m/%d/%Y"
+
+[fields.description]
+col = "Cleaned_Description"
+clean = ["collapse_ws"]
+
+[amount]
+col = "Amount"

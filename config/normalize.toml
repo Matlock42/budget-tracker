@@ -1,0 +1,20 @@
+# How raw bank descriptions become a stable "merchant key". All regexes, case-insensitive.
+# Profiles may add to these lists with their own [normalize] table.
+
+# Everything from the first match onward is noise (card suffix, timestamps, reference IDs, names).
+cut_markers = ['CARD#', 'INDV:', 'EFF DATE:', 'COMP ID:']
+
+# Payment-processor prefixes removed from the START of the description.
+strip_prefixes = ['SQ\s*\*', 'TST\*', 'PAYPAL\s*\*', 'PP\*', 'PY\s*\*', 'SP\s+']
+
+# Removed wherever they appear (replaced by a space).
+strip_patterns = [
+  '\bDESC:',                      # label only; the text after it ("PAYMENT", "MOBILE PMT") is kept
+  '#\s*\d+',                      # store numbers: #9876, # 1070
+  '\*\s*[A-Z0-9]{5,}',            # order IDs: AMAZON.COM*5138C5DO1
+  '\bNO\.?\s+\d[\w-]*',           # "ACCT NO.   0000456-D"
+  '\(\s*\)',                      # leftover empty parentheses
+  '(?<![\w-])\d+(?![\w-])',       # standalone numbers (keeps "7-ELEVEN")
+]
+
+dedupe_repeats = true             # "AMAZON.COM AMAZON.COM" -> "AMAZON.COM"
