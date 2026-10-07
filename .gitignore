@@ -1,0 +1,7 @@
+# Financial data stays local, never in git.
+data/
+*.db
+*.csv
+!tests/fixtures/*.csv
+__pycache__/
+*.pyc
