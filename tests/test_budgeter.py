@@ -276,7 +276,7 @@ class TestSniff(Base):
 
 class TestCategories(Base):
     def test_seed_and_edit(self):
-        self.assertEqual(len(cats.list_categories(self.conn)), 25)
+        self.assertEqual(len(cats.list_categories(self.conn)), 24)
         self.assertEqual(cats.get(self.conn, "Retirement/Investment")["type"], "spending")
         self.assertEqual(cats.get(self.conn, "Transfer")["type"], "transfer")
         cats.rename(self.conn, "Gifts", "Presents")

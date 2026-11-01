@@ -77,6 +77,120 @@ CREATE INDEX idx_txn_review   ON transactions(needs_review);
 """
 
 
+# v2 (milestone 2): suggestions on transactions; richer rules.
+#   transactions.category_id is only ever a *confirmed* category (NULL = Unreviewed).
+#   A pending guess (always-review rule, mid-confidence fuzzy match) lives in suggested_category_id.
+SCHEMA_V2 = """
+ALTER TABLE transactions ADD COLUMN suggested_category_id INTEGER REFERENCES categories(id);
+ALTER TABLE transactions ADD COLUMN suggestion_note TEXT;
+ALTER TABLE rules ADD COLUMN match_field TEXT NOT NULL DEFAULT 'merchant_key'
+  CHECK (match_field IN ('merchant_key','description'));
+ALTER TABLE rules ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';   -- manual | review | bootstrap | import
+ALTER TABLE rules ADD COLUMN note TEXT;
+CREATE INDEX idx_txn_suggested ON transactions(suggested_category_id);
+"""
+
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """Hold rules (milestone 2.1): a rule may have NO category when it exists to force manual review.
+    SQLite can't relax NOT NULL in place, so rebuild the table (the documented 12-step procedure)."""
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.executescript("""
+    BEGIN;
+    CREATE TABLE rules_new (
+      id            INTEGER PRIMARY KEY,
+      pattern       TEXT NOT NULL,
+      match_type    TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('contains','regex')),
+      category_id   INTEGER REFERENCES categories(id),            -- NULL = hold for manual review
+      min_cents     INTEGER,
+      max_cents     INTEGER,
+      account_id    INTEGER REFERENCES accounts(id),
+      mcc           TEXT,
+      priority      INTEGER NOT NULL DEFAULT 100,
+      always_review INTEGER NOT NULL DEFAULT 0,
+      enabled       INTEGER NOT NULL DEFAULT 1,
+      created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      match_field   TEXT NOT NULL DEFAULT 'merchant_key' CHECK (match_field IN ('merchant_key','description')),
+      source        TEXT NOT NULL DEFAULT 'manual',
+      note          TEXT,
+      CHECK (category_id IS NOT NULL OR always_review = 1)
+    );
+    INSERT INTO rules_new (id, pattern, match_type, category_id, min_cents, max_cents, account_id, mcc, priority,
+                           always_review, enabled, created_at, match_field, source, note)
+      SELECT id, pattern, match_type, category_id, min_cents, max_cents, account_id, mcc, priority,
+             always_review, enabled, created_at, match_field, source, note FROM rules;
+    DROP TABLE rules;
+    ALTER TABLE rules_new RENAME TO rules;
+    COMMIT;
+    """)
+    conn.execute("PRAGMA foreign_keys = ON")
+    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if bad:
+        raise RuntimeError(f"foreign key check failed after migration: {bad}")
+
+
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """FSA support: a 'reimbursement' category type (money that returns your own pre-tax dollars, neither
+    income nor spending) and the plan years used to track a use-or-lose election."""
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.executescript("""
+    BEGIN;
+    CREATE TABLE categories_new (
+      id         INTEGER PRIMARY KEY,
+      name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      type       TEXT NOT NULL CHECK (type IN ('spending','income','transfer','reimbursement')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      archived   INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO categories_new (id, name, type, sort_order, archived)
+      SELECT id, name, type, sort_order, archived FROM categories;
+    DROP TABLE categories;
+    ALTER TABLE categories_new RENAME TO categories;
+    CREATE TABLE fsa_plans (
+      id            INTEGER PRIMARY KEY,
+      name          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      start_date    TEXT NOT NULL,
+      end_date      TEXT NOT NULL,
+      election_cents INTEGER NOT NULL CHECK (election_cents > 0),
+      CHECK (end_date >= start_date)
+    );
+    COMMIT;
+    """)
+    conn.execute("PRAGMA foreign_keys = ON")
+    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if bad:
+        raise RuntimeError(f"foreign key check failed after migration: {bad}")
+
+
+def _migrate_v5(conn: sqlite3.Connection) -> None:
+    """Decision reversed: FSA reimbursements are plain income (kept as their own category so they stay
+    separate from salary). Fold any 'reimbursement' categories into 'income' and drop the type."""
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.executescript("""
+    BEGIN;
+    CREATE TABLE categories_new (
+      id         INTEGER PRIMARY KEY,
+      name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      type       TEXT NOT NULL CHECK (type IN ('spending','income','transfer')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      archived   INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO categories_new (id, name, type, sort_order, archived)
+      SELECT id, name, CASE WHEN type = 'reimbursement' THEN 'income' ELSE type END, sort_order, archived
+      FROM categories;
+    DROP TABLE categories;
+    ALTER TABLE categories_new RENAME TO categories;
+    COMMIT;
+    """)
+    conn.execute("PRAGMA foreign_keys = ON")
+    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if bad:
+        raise RuntimeError(f"foreign key check failed after migration: {bad}")
+
+
+MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: _migrate_v3, 4: _migrate_v4, 5: _migrate_v5}
+LATEST = max(MIGRATIONS)
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -84,10 +198,11 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version == 0:
-        conn.executescript(SCHEMA_V1)
-        conn.execute("PRAGMA user_version = 1")
-        conn.commit()
-    elif version > 1:
+    if version > LATEST:
         raise RuntimeError(f"database schema v{version} is newer than this code understands")
+    for v in range(version + 1, LATEST + 1):
+        step = MIGRATIONS[v]
+        conn.executescript(step) if isinstance(step, str) else step(conn)
+        conn.execute(f"PRAGMA user_version = {v}")
+        conn.commit()
     return conn

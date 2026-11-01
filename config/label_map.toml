@@ -1,0 +1,27 @@
+# Maps the category labels in your old, hand-labelled history onto the current category list.
+# Used once by `python -m budgeter bootstrap`. Labels are case-insensitive. Labels that already
+# match a current category name need no entry.
+#
+# An EMPTY value means "undecided": those rows are left in the review queue and the bootstrap
+# report shows sample merchants so you can decide. Fill them in and re-run - it's safe to repeat.
+
+[labels]
+"CC Payment"        = "Transfer"
+"Groceries"         = "Groceries"
+"Entertainment"     = "Entertainment"
+"Utilities"         = "Utilities"      # note: "INCLEARING CHECK" rows are labelled many ways; reported as ambiguous
+"Income"            = "Income"
+"Gas"               = "Gas/Auto"
+"Medical"           = "Medical/Wellbeing"
+"Subscription"      = "Subscriptions"
+"Daycare"           = "Day Care"
+"Dining Out"        = "Dining Out"
+"Retirement"        = "Retirement/Investment"
+"Gifts"             = "Gifts"
+"Mortgage"          = "Mortgage"
+"Insurance"         = "Insurance"      # one combined category
+"FSA Reimbursement" = "FSA Reimbursement"   # income, kept separate from salary
+"FSA Reimbursment"  = "FSA Reimbursement"   # (misspelling present in the old data)
+
+# --- decisions for you (left empty on purpose) ---
+"Auto"              = ""   # DMV / driver services: Gas/Auto? Taxes?

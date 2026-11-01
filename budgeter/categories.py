@@ -77,3 +77,14 @@ def merge(conn, src: str, dst: str) -> dict:
         r = conn.execute("UPDATE rules SET category_id = ? WHERE category_id = ?", (b["id"], a["id"])).rowcount
         conn.execute("UPDATE categories SET archived = 1 WHERE id = ?", (a["id"],))
     return {"transactions": t, "rules": r, "type_differs": a["type"] != b["type"]}
+
+
+def search(conn, text: str) -> list[sqlite3.Row]:
+    """Find active categories by what a human types: exact name, else prefix, else substring."""
+    t = text.strip().casefold()
+    active = list_categories(conn)
+    for test in (lambda n: n == t, lambda n: n.startswith(t), lambda n: t in n):
+        hits = [c for c in active if test(c["name"].casefold())]
+        if hits:
+            return hits
+    return []

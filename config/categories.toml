@@ -1,6 +1,8 @@
 # Initial categories, loaded once by `init` when the database is empty.
 # After that the database is the source of truth; edit with `categories ...` (or the app later).
-# type: spending | income | transfer   (Retirement/Investment counts as spending/outflow)
+# type: spending | income | transfer
+#   Retirement/Investment counts as spending (an outflow you control).
+#   FSA Reimbursement is income, kept as its own category so it stays separate from salary.
 
 [[category]]
 name = "Income"
@@ -30,6 +32,9 @@ type = "spending"
 name = "Medical/Wellbeing"
 type = "spending"
 [[category]]
+name = "FSA Reimbursement"
+type = "income"
+[[category]]
 name = "Retirement/Investment"
 type = "spending"
 [[category]]
@@ -51,16 +56,10 @@ type = "spending"
 name = "Pets"
 type = "spending"
 [[category]]
-name = "Auto Insurance"
+name = "Insurance"
 type = "spending"
 [[category]]
 name = "Mobile Phones"
-type = "spending"
-[[category]]
-name = "Home Owners Insurance"
-type = "spending"
-[[category]]
-name = "Life Insurance"
 type = "spending"
 [[category]]
 name = "Mortgage"
