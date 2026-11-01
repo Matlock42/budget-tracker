@@ -139,9 +139,13 @@ def flow(conn, group="month", start=None, end=None, account=None) -> list[dict]:
             p["income" if t["amount_cents"] > 0 else "expenses"] += abs(t["amount_cents"])
     if not acc:
         return []
-    return [dict(period=p, **acc.get(p, dict(income=0, expenses=0, unreviewed=0)),
-                 net=acc.get(p, dict(income=0, expenses=0))["income"] - acc.get(p, dict(income=0, expenses=0))["expenses"])
-            for p in _periods_between(min(acc), max(acc), group)]
+    out = []
+    for p in _periods_between(min(acc), max(acc), group):
+        v = acc.get(p, dict(income=0, expenses=0, unreviewed=0))
+        net = v["income"] - v["expenses"]
+        # savings rate = net / income, in percent. With no income it is undefined (None), not 0%.
+        out.append(dict(period=p, **v, net=net, savings_rate=(100 * net / v["income"]) if v["income"] > 0 else None))
+    return out
 
 
 def moving_average(values: list[float], window: int) -> list[float | None]:
@@ -321,7 +325,7 @@ def category_month_outliers(conn, as_of: date, recent_months=3, min_history=4, k
 
 
 def transaction_outliers(conn, as_of: date, lookback_days=60, min_history=4, ratio=3.0, floor_cents=5000):
-    """A charge far above what this merchant usually charges."""
+    """A charge far above what this merchant usually charges, and above anything it has charged before."""
     since = (as_of - timedelta(days=lookback_days)).isoformat()
     hist: dict[str, list[int]] = defaultdict(list)
     out = []
@@ -332,15 +336,19 @@ def transaction_outliers(conn, as_of: date, lookback_days=60, min_history=4, rat
         prior = hist[key]
         if t["txn_date"] >= since and len(prior) >= min_history:
             med = statistics.median(prior)
-            if amt > ratio * med and amt - med >= floor_cents:
+            mad = statistics.median(abs(x - med) for x in prior) * 1.4826
+            # Unusual = well above typical AND a new high for this merchant. Merchants with two normal sizes
+            # (a quick trip and a big shop) would otherwise flag every big shop.
+            limit = max(ratio * med, med + 4 * mad, 1.25 * max(prior))
+            if amt > limit and amt - med >= floor_cents:
                 out.append(Anomaly("transaction", t["txn_date"], key, amt, int(med),
                                    f"{key}: {_usd(amt)} on {t['txn_date']} vs usual {_usd(int(med))}",
-                                   "warn" if amt > 2 * ratio * med else "info", [t["id"]]))
+                                   "warn" if amt > 2 * limit else "info", [t["id"]]))
         prior.append(amt)
     return out
 
 
-def new_merchants(conn, as_of: date, lookback_days=30, min_history_days=60):
+def new_merchants(conn, as_of: date, lookback_days=30, min_history_days=60, floor_cents=2500):
     """First-ever charges from a merchant (useful for spotting fraud). Needs real history first."""
     window = (as_of - timedelta(days=lookback_days)).isoformat()
     rows = [t for t in _rows(conn, end=as_of.isoformat())]
@@ -357,7 +365,7 @@ def new_merchants(conn, as_of: date, lookback_days=30, min_history_days=60):
         if ts[0]["txn_date"] < window:
             continue
         spend = [t for t in ts if t["amount_cents"] < 0 and t["cat_type"] in ("spending", None)]
-        if spend:
+        if spend and -sum(t["amount_cents"] for t in spend) >= floor_cents:      # skip trivial first purchases
             total = -sum(t["amount_cents"] for t in spend)
             out.append(Anomaly("new-merchant", spend[0]["txn_date"], key, total, None,
                                f"First charge from {key} on {spend[0]['txn_date']}: {_usd(total)}", "info",
@@ -380,7 +388,55 @@ def detect(conn, as_of: date | None = None) -> dict:
     return {"anomalies": found, "notes": notes}
 
 
+# ------------------------------------------------------------------ heatmap
+
+def daily_spending(conn, start=None, end=None, account=None, levels=5, method="quantile") -> dict:
+    """Spending per calendar day, shaded in `levels` steps (1 = lightest, `levels` = darkest; 0 = no spending).
+
+    method 'quantile' (default) puts the same number of spending days in each shade, so one huge day (the
+    mortgage) doesn't wash everything else out; 'linear' scales by the largest day. Transfers are excluded and
+    unreviewed outflows are included, exactly as in `flow`."""
+    if method not in ("quantile", "linear") or levels < 2:
+        raise ReportError("method must be quantile or linear, with at least 2 levels")
+    per_day: dict[str, int] = defaultdict(int)
+    counts: dict[str, int] = defaultdict(int)
+    for t in _rows(conn, start, end, account):
+        kind, cents = _oriented(t)
+        if kind == "spending" or (kind == "unreviewed" and t["amount_cents"] < 0):
+            per_day[t["txn_date"]] += cents if kind == "spending" else -t["amount_cents"]
+            counts[t["txn_date"]] += 1
+    if not per_day:
+        return {"days": [], "thresholds": [], "max": 0, "total": 0, "weekday_avg": [0] * 7, "method": method, "levels": levels}
+    first, last = date.fromisoformat(start or min(per_day)), date.fromisoformat(end or max(per_day))
+    vals = sorted(v for v in per_day.values() if v > 0)
+    top = vals[-1] if vals else 0
+    if method == "quantile" and vals:
+        thr = [vals[min(len(vals) - 1, (k * len(vals)) // levels)] for k in range(1, levels)]
+    else:
+        thr = [top * k / levels for k in range(1, levels)]
+    days, by_wd = [], [[0, 0] for _ in range(7)]
+    d = first
+    while d <= last:
+        iso = d.isoformat()
+        cents = max(per_day.get(iso, 0), 0)
+        level = 0 if cents == 0 else 1 + sum(cents > x for x in thr)
+        days.append({"date": iso, "cents": cents, "count": counts.get(iso, 0), "level": level})
+        by_wd[d.weekday()][0] += cents
+        by_wd[d.weekday()][1] += 1
+        d += timedelta(days=1)
+    return {"days": days, "thresholds": thr, "max": top, "total": sum(per_day.values()),
+            "weekday_avg": [round(a / n) if n else 0 for a, n in by_wd], "method": method, "levels": levels}
+
+
 # ---------------------------------------------------------------- transfers
+
+def uncounted_transfers(conn, start=None, end=None) -> dict:
+    """Transfer legs with no matching account loaded (e.g. payments to a card that was never imported).
+    They are excluded from totals as transfers, so whatever they paid for is missing from spending."""
+    res = pair_transfers(conn, start, end)
+    out = [t for t in res["unmatched"] if t["amount_cents"] < 0]
+    return {"count": len(out), "cents": -sum(t["amount_cents"] for t in out), "legs": out}
+
 
 def pair_transfers(conn, start=None, end=None, window_days=4) -> dict:
     """Match each Transfer outflow to an equal inflow in a different account within a few days.
@@ -390,6 +446,8 @@ def pair_transfers(conn, start=None, end=None, window_days=4) -> dict:
     ins = [t for t in legs if t["amount_cents"] > 0]
     used: set[int] = set()
     pairs = []
+    cover = {r[0]: (r[1], r[2]) for r in conn.execute(
+        "SELECT account_id, MIN(txn_date), MAX(txn_date) FROM transactions GROUP BY account_id")}
     for o in outs:
         best = None
         for i in ins:
@@ -402,5 +460,10 @@ def pair_transfers(conn, start=None, end=None, window_days=4) -> dict:
             used.add(best[1]["id"])
             used.add(o["id"])
             pairs.append((o, best[1]))
-    unmatched = [t for t in legs if t["id"] not in used]
-    return {"pairs": pairs, "unmatched": unmatched}
+    def outside(t) -> bool:
+        """Before/after every OTHER account's data: not a missing import, just a window that doesn't overlap."""
+        d, others = date.fromisoformat(t["txn_date"]), [v for k, v in cover.items() if k != t["account_id"]]
+        return bool(others) and all(d < date.fromisoformat(lo) - timedelta(days=window_days)
+                                    or d > date.fromisoformat(hi) + timedelta(days=window_days) for lo, hi in others)
+    rest = [t for t in legs if t["id"] not in used]
+    return {"pairs": pairs, "unmatched": [t for t in rest if not outside(t)], "outside_range": [t for t in rest if outside(t)]}

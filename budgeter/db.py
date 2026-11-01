@@ -187,7 +187,16 @@ def _migrate_v5(conn: sqlite3.Connection) -> None:
         raise RuntimeError(f"foreign key check failed after migration: {bad}")
 
 
-MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: _migrate_v3, 4: _migrate_v4, 5: _migrate_v5}
+SCHEMA_V6 = """
+-- Your bank labels some rows itself (credit card exports). This maps those labels onto YOUR categories.
+-- It only ever produces SUGGESTIONS in the review queue; nothing is applied without you.
+CREATE TABLE bank_category_map (
+  bank_category TEXT PRIMARY KEY COLLATE NOCASE,
+  category_id   INTEGER NOT NULL REFERENCES categories(id)
+);
+"""
+
+MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: _migrate_v3, 4: _migrate_v4, 5: _migrate_v5, 6: SCHEMA_V6}
 LATEST = max(MIGRATIONS)
 
 

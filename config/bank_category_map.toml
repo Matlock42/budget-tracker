@@ -1,0 +1,27 @@
+# Your credit card export labels each purchase with the bank's own category. This maps those labels onto
+# YOUR categories. They only ever appear as suggestions in Review (press Enter to accept); nothing is applied
+# automatically. An empty value means "no suggestion". Edit freely, then:  python -m budgeter bank-map load
+
+[map]
+"Groceries"                   = "Groceries"
+"Dining Out"                  = "Dining Out"
+"Insurance"                   = "Insurance"
+"Utilities"                   = "Utilities"
+"Household"                   = "Home"
+"Home Repair"                 = "Home"
+"Auto Related"                = "Gas/Auto"
+"Health & Medical"            = "Medical/Wellbeing"
+"Personal Care"               = "Medical/Wellbeing"
+"Entertainment"               = "Entertainment"
+"Recreation"                  = "Entertainment"
+"Clothing"                    = "Clothes"
+"Travel"                      = "Travel"
+"Pet Care"                    = "Pets"
+"Gifts Given"                 = "Gifts"
+"Charitable Giving"           = "Gifts"
+"Subscriptions & Memberships" = "Subscriptions"
+"Payments and Fees"           = ""
+"Legal And Professional"      = ""
+"Miscellaneous"               = ""
+"Education"                   = ""
+"Computer Related"            = ""

@@ -27,6 +27,7 @@ class Report:
     rows_assigned: int = 0
     rules_new: list = field(default_factory=list)        # (pattern, category, merchants covered)
     rules_existing: int = 0
+    refined: int = 0                                     # coarse income labels settled by a specific income rule
     unmapped: dict = field(default_factory=dict)         # label -> (rows, sample merchant keys)
     ambiguous: list = field(default_factory=list)        # (key, {category: (n, min$, max$)})
     engine_summary: object = None
@@ -119,11 +120,18 @@ def bootstrap(conn, label_map: dict[str, str], profile: str = "legacy-seed", lab
         for r in new_rules:
             add_rule(conn, r, commit=False)
     rules = load_rules(conn)
+    types = {c["id"]: c["type"] for c in active.values()}
     with conn:
         for t, c in resolved:
             if t["category_id"] is not None:
                 continue                                 # already decided (earlier bootstrap or a manual edit)
             hit = first_match(rules, t)
+            # An old "Income" label covered pay and interest alike. When a specific income rule matches
+            # (INTEREST DEPOSIT -> Interest), it knows more than the coarse label does.
+            if (hit is not None and not hit.always_review and hit.category_id not in (None, c["id"])
+                    and types.get(hit.category_id) == "income" and c["type"] == "income"):
+                c = {"id": hit.category_id}
+                rep.refined += 1
             via = hit is not None and not hit.always_review and hit.category_id == c["id"]
             conn.execute("UPDATE transactions SET category_id=?, cat_method=?, rule_id=?, needs_review=0,"
                          " suggested_category_id=NULL, suggestion_note=NULL WHERE id=?",

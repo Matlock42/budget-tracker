@@ -10,7 +10,7 @@
 "Groceries"         = "Groceries"
 "Entertainment"     = "Entertainment"
 "Utilities"         = "Utilities"      # note: "INCLEARING CHECK" rows are labelled many ways; reported as ambiguous
-"Income"            = "Income"
+"Income"            = "Salary"         # your old label covered pay AND interest; income rules (e.g. INTEREST DEPOSIT) refine it
 "Gas"               = "Gas/Auto"
 "Medical"           = "Medical/Wellbeing"
 "Subscription"      = "Subscriptions"

@@ -2,10 +2,13 @@
 # After that the database is the source of truth; edit with `categories ...` (or the app later).
 # type: spending | income | transfer
 #   Retirement/Investment counts as spending (an outflow you control).
-#   FSA Reimbursement is income, kept as its own category so it stays separate from salary.
+#   Salary, Interest and FSA Reimbursement are all income, kept as separate categories.
 
 [[category]]
-name = "Income"
+name = "Salary"
+type = "income"
+[[category]]
+name = "Interest"
 type = "income"
 [[category]]
 name = "Transfer"

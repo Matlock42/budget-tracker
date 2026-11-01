@@ -172,8 +172,8 @@ class TestEngine(RuleBase):
         q = lambda frag: self.conn.execute(
             "SELECT c.name FROM transactions t LEFT JOIN categories c ON c.id=t.category_id "
             "WHERE t.merchant_key LIKE ?", (f"%{frag}%",)).fetchall()
-        self.assertEqual({r[0] for r in q("INTEREST DEPOSIT")}, {"Income"})
-        self.assertEqual({r[0] for r in q("FED SALARY")}, {"Income"})
+        self.assertEqual({r[0] for r in q("INTEREST DEPOSIT")}, {"Interest"})
+        self.assertEqual({r[0] for r in q("FED SALARY")}, {"Salary"})
         self.assertEqual({r[0] for r in q("SWEEP TRANSFER")}, {"Transfer"})
         self.assertEqual({r[0] for r in q("TRANSFER FROM SAVINGS")}, {"Transfer"})
         self.assertEqual({r[0] for r in q("VISA WEB PAYMENT")}, {"Transfer"})
@@ -397,7 +397,7 @@ class TestRulesCsv(RuleBase):
         self.assertEqual(rl.load_rules(self.conn), [])
 
     def test_starter_file_is_valid(self):
-        self.assertEqual(rl.import_csv(self.conn, CONFIG / "starter_rules.csv")["created"], 13)
+        self.assertEqual(rl.import_csv(self.conn, CONFIG / "starter_rules.csv")["created"], 17)
 
 
 class TestBootstrap(Base):
@@ -428,6 +428,15 @@ class TestBootstrap(Base):
         self.assertEqual(self.conn.execute("SELECT name FROM categories WHERE id=?", (pats["CAPITAL ONE"].category_id,)).fetchone()[0], "Transfer")
         for bad in ("INCLEARING CHECK", "INCLEARING"):               # inconsistent labels -> no rule
             self.assertNotIn(bad, pats)
+
+    def test_coarse_income_label_is_split_by_a_specific_income_rule(self):
+        rl.import_csv(self.conn, CONFIG / "starter_rules.csv")                 # INTEREST DEPOSIT -> Interest, FED SALARY -> Salary
+        rep = boot.bootstrap(self.conn, self.lm)                                # but the old label said "Income" for both
+        n = self.names()
+        self.assertEqual(n["INTEREST DEPOSIT"], "Interest")
+        self.assertEqual(n["DFAS-CLEVELAND FED SALARY"], "Salary")
+        self.assertEqual(n["DFAS-CLEVELAND FED SALARY PPD"], "Salary")
+        self.assertEqual(rep.refined, 1)                                        # only the interest row needed refining
 
     def test_old_labels_become_categories_and_unmapped_stay_pending(self):
         rep = boot.bootstrap(self.conn, self.lm)
@@ -473,7 +482,7 @@ class TestBootstrap(Base):
         self.assertEqual((row[0], row[1]), ("Groceries", "rule"))
         sal = self.conn.execute("SELECT c.name FROM transactions t JOIN categories c ON c.id=t.category_id "
                                 "WHERE t.merchant_key LIKE 'DFAS%' AND t.profile='bank-checking-savings'").fetchone()
-        self.assertEqual(sal[0], "Income")
+        self.assertEqual(sal[0], "Salary")
 
     def test_label_map_pointing_at_missing_category_is_rejected(self):
         with self.assertRaises(rl.RuleError):
@@ -551,6 +560,81 @@ class TestHoldRules(RuleBase):
         self.assertTrue(rv.pending_groups(self.conn)[0].held)
 
 
+class TestRealWorldFormats(RuleBase):
+    """Patterns taken from the real exports: the bank words the same thing several ways over time."""
+
+    def key_cat(self, key, amount=-1000, **kw):
+        t = add_txn(self.conn, key, amount, **kw)
+        engine.run(self.conn)
+        return cat_of(self.conn, t), self.conn.execute("SELECT * FROM transactions WHERE id=?", (t,)).fetchone()
+
+    def setUp(self):
+        super().setUp()
+        rl.import_csv(self.conn, CONFIG / "starter_rules.csv")
+
+    def test_card_payment_wording_variants_are_all_transfers(self):
+        for k in ("PAYMENT - THANK YOU", "ACH PMT THANK YOU", "INTERNET PMT-THANK YOU"):
+            self.assertEqual(self.key_cat(k, +100000)[0], "Transfer", k)
+        for k in ("VISA WEB PAYMENT", "CAPITAL ONE WEB MOBILE PMT", "CAPITAL ONE WEB ONLINE PMT"):
+            self.assertEqual(self.key_cat(k)[0], "Transfer", k)
+
+    def test_savings_checking_transfers_both_directions_and_finance_charge(self):
+        for k in ("TRANSFER FROM SAVINGS TO CHECKING", "TRANSFER FROM CHECKING TO SAVINGS"):
+            self.assertEqual(self.key_cat(k)[0], "Transfer", k)
+        self.assertEqual(self.key_cat("INTEREST CHARGE-PURCHASE", -2373)[0], "Fees")
+
+    def test_plain_check_is_held_but_a_merchant_containing_the_word_is_not(self):
+        cat, row = self.key_cat("CHECK")
+        self.assertIsNone(cat)
+        self.assertIn("held for manual review", row["suggestion_note"])
+        self.assertNotIn("held", (self.key_cat("CHECKERS DRIVE IN")[1]["suggestion_note"] or ""))
+
+    def test_bill_pay_rows_normalise_to_the_payee(self):
+        from budgeter.normalize import Normalizer
+        n = Normalizer.from_file(CONFIG / "normalize.toml")
+        self.assertEqual(n.key("BILL PAID-CHASE HOME FINANCE C ONF #17"), "CHASE HOME FINANCE")
+        self.assertEqual(n.key("BILL PAID-ENT CREDIT UNION CON F #41"), "ENT CREDIT UNION")
+        self.assertEqual(n.key("BILL PAID-MOUNTAIN VIEW ELECTR IC ASSN. CONF #42"), "MOUNTAIN VIEW ELECTR IC ASSN")
+        self.assertEqual(n.key("KING SOOPERS CONFERENCE ROOM"), "KING SOOPERS CONFERENCE ROOM")   # not cut
+
+
+class TestBankCategorySuggestions(RuleBase):
+    def test_map_loads_skips_blanks_and_unknown_and_never_auto_applies(self):
+        from budgeter import bankmap
+        r = bankmap.load_toml(self.conn, CONFIG / "bank_category_map.toml")
+        self.assertGreater(r["loaded"], 10)
+        self.assertEqual(sorted(r["skipped"])[:2], ["Computer Related", "Education"])         # blank = no suggestion
+        t = add_txn(self.conn, "FOX RUN VETERINARY", -48200)
+        self.conn.execute("UPDATE transactions SET bank_category = 'Pet Care' WHERE id = ?", (t,))
+        engine.run(self.conn)
+        row = self.conn.execute("SELECT * FROM transactions WHERE id=?", (t,)).fetchone()
+        self.assertIsNone(row["category_id"])                                                  # a suggestion, not a decision
+        self.assertEqual(row["suggested_category_id"], cats.get(self.conn, "Pets")["id"])
+        self.assertIn("bank category: Pet Care", row["suggestion_note"])
+        self.assertEqual(rv.pending_groups(self.conn)[0].suggested_name, "Pets")
+
+    def test_rules_beat_the_bank_label_and_unmapped_labels_get_nothing(self):
+        from budgeter import bankmap
+        bankmap.load_toml(self.conn, CONFIG / "bank_category_map.toml")
+        self.add("KING SOOPERS", "Groceries")
+        a = add_txn(self.conn, "KING SOOPERS", -1000)
+        b = add_txn(self.conn, "SOME TUTOR", -5000)
+        self.conn.execute("UPDATE transactions SET bank_category = 'Household' WHERE id = ?", (a,))
+        self.conn.execute("UPDATE transactions SET bank_category = 'Education' WHERE id = ?", (b,))
+        engine.run(self.conn)
+        self.assertEqual(cat_of(self.conn, a), "Groceries")
+        self.assertEqual(self.conn.execute("SELECT suggested_category_id FROM transactions WHERE id=?", (b,)).fetchone()[0], None)
+
+    def test_suggestion_survives_resolving_other_merchants(self):
+        from budgeter import bankmap
+        bankmap.load_toml(self.conn, CONFIG / "bank_category_map.toml")
+        a, b = add_txn(self.conn, "VET ONE", -100), add_txn(self.conn, "OTHER SHOP", -100)
+        self.conn.execute("UPDATE transactions SET bank_category = 'Pet Care' WHERE id = ?", (a,))
+        engine.run(self.conn)
+        rv.resolve_group(self.conn, "OTHER SHOP", "Gifts")                                    # runs the engine again
+        self.assertIsNotNone(self.conn.execute("SELECT suggested_category_id FROM transactions WHERE id=?", (a,)).fetchone()[0])
+
+
 class TestInsuranceMerge(Base):
     def test_new_databases_have_one_insurance_category(self):
         names = [c["name"] for c in cats.list_categories(self.conn)]
@@ -590,7 +674,7 @@ class TestMigrationV3(unittest.TestCase):
             raw.commit()
             raw.close()
             conn = connect(path)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
             r = conn.execute("SELECT * FROM rules WHERE id = 7").fetchone()
             self.assertEqual((r["pattern"], r["source"], r["category_id"]), ("KING SOOPERS", "review", 1))
             self.assertEqual(conn.execute("SELECT rule_id FROM transactions").fetchone()[0], 7)   # link survived
@@ -615,7 +699,7 @@ class TestMigration(unittest.TestCase):
             raw.commit()
             raw.close()
             conn = connect(path)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
             row = conn.execute("SELECT * FROM transactions").fetchone()
             self.assertEqual((row["amount_cents"], row["suggested_category_id"]), (-100, None))
             conn.execute("INSERT INTO categories(name,type) VALUES ('X','spending')")
@@ -642,7 +726,7 @@ class TestMigrationV5(unittest.TestCase):
             raw.commit()
             raw.close()
             conn = connect(path)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(conn.execute("SELECT type FROM categories WHERE id = 1").fetchone()[0], "income")
             self.assertEqual(conn.execute("SELECT category_id FROM transactions").fetchone()[0], 1)      # link survived
             with self.assertRaises(sqlite3.IntegrityError):

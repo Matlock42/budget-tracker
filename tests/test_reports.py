@@ -22,7 +22,7 @@ class TestTotals(Base):
         super().setUp()
         add_txn(self.conn, "KING SOOPERS", -10000, cat="Groceries", method="manual", date="2026-03-05")
         add_txn(self.conn, "KING SOOPERS", +2500, cat="Groceries", method="manual", date="2026-03-20")      # refund
-        add_txn(self.conn, "EMPLOYER", +300000, cat="Income", method="manual", date="2026-03-15")
+        add_txn(self.conn, "EMPLOYER", +300000, cat="Salary", method="manual", date="2026-03-15")
         add_txn(self.conn, "SAVINGS XFER", -100000, cat="Transfer", method="manual", date="2026-03-10")
         add_txn(self.conn, "SAVINGS XFER", +100000, cat="Transfer", method="manual", acct=2, date="2026-03-10")
         add_txn(self.conn, "MYSTERY", -4000, date="2026-04-02")
@@ -31,7 +31,7 @@ class TestTotals(Base):
     def test_by_period_orientation_and_exclusions(self):
         rows = {(l.period, l.category): (l.type, l.cents) for l in rp.by_period(self.conn)}
         self.assertEqual(rows[("2026-03", "Groceries")], ("spending", 7500))       # refund nets against spend
-        self.assertEqual(rows[("2026-03", "Income")], ("income", 300000))
+        self.assertEqual(rows[("2026-03", "Salary")], ("income", 300000))
         self.assertEqual(rows[("2026-04", "Unreviewed")], ("unreviewed", 4000))
         self.assertEqual(rows[("2026-04", "FSA Reimbursement")], ("income", 56000))       # income, own category
         self.assertFalse([k for k in rows if k[1] == "Transfer"])                  # transfers never counted
@@ -47,7 +47,7 @@ class TestTotals(Base):
     def test_summary_keeps_unreviewed_separate_and_counts_cash_flow(self):
         s = rp.summary(self.conn)
         self.assertEqual((s["income"], s["spending"]), (300000 + 56000, 7500))
-        self.assertEqual(s["income_by_category"], {"Income": 300000, "FSA Reimbursement": 56000})   # separate from salary
+        self.assertEqual(s["income_by_category"], {"Salary": 300000, "FSA Reimbursement": 56000})   # separate from salary
         self.assertEqual((s["unreviewed_out"], s["unreviewed_count"], s["transfer_count"]), (4000, 1, 2))
         self.assertEqual(s["net"], 300000 + 56000 - 7500 - 4000)
         self.assertNotIn("reimbursed", s)
@@ -61,7 +61,7 @@ class TestDashboardData(Base):
     def setUp(self):
         super().setUp()
         # weeks (Monday labels): 2026-03-02, 03-09, (03-16 empty), 03-23
-        add_txn(self.conn, "EMPLOYER", +200000, cat="Income", method="manual", date="2026-03-03")
+        add_txn(self.conn, "EMPLOYER", +200000, cat="Salary", method="manual", date="2026-03-03")
         add_txn(self.conn, "FSA", +50000, cat="FSA Reimbursement", method="manual", date="2026-03-04")
         add_txn(self.conn, "KING SOOPERS", -30000, cat="Groceries", method="manual", date="2026-03-05")
         add_txn(self.conn, "KING SOOPERS", -10000, cat="Groceries", method="manual", date="2026-03-12")
@@ -76,6 +76,14 @@ class TestDashboardData(Base):
                          [(250000, 30000, 220000), (0, 15000, -15000), (0, 0, 0), (0, 2000, -2000)])
         self.assertEqual(rows[3]["unreviewed"], 2000)
         self.assertEqual(sum(r["net"] for r in rows), rp.summary(self.conn)["net"])        # dashboard == ledger
+
+    def test_savings_rate_is_undefined_not_zero_when_there_is_no_income(self):
+        r = {x["period"]: x["savings_rate"] for x in rp.flow(self.conn, "week")}
+        self.assertAlmostEqual(r["2026-03-02"], 100 * 220000 / 250000)         # 88%
+        self.assertIsNone(r["2026-03-09"])                                      # no income that week
+        self.assertIsNone(r["2026-03-16"])
+        add_txn(self.conn, "EMPLOYER", +10000, cat="Salary", method="manual", date="2026-03-25")
+        self.assertAlmostEqual({x["period"]: x["savings_rate"] for x in rp.flow(self.conn, "week")}["2026-03-23"], 100 * (10000 - 2000) / 10000)
 
     def test_flow_by_month_and_empty(self):
         self.assertEqual([r["period"] for r in rp.flow(self.conn, "month")], ["2026-03"])
@@ -178,6 +186,13 @@ class TestAnomalies(Base):
         self.assertEqual([(a.subject, a.amount_cents) for a in found], [("XCEL ENERGY", 61000)])
         self.assertEqual(rp.transaction_outliers(self.conn, date(2026, 12, 31)), [])         # outside lookback window
 
+    def test_trivial_first_purchases_are_not_new_merchant_alerts(self):
+        for m in months(6):
+            add_txn(self.conn, "KING SOOPERS", -3000, cat="Groceries", method="manual", date=f"{m}-10")
+        add_txn(self.conn, "PENNY CANDY", -254, date="2026-07-05")
+        add_txn(self.conn, "NICE DINNER", -6400, date="2026-07-06")
+        self.assertEqual([a.subject for a in rp.new_merchants(self.conn, date(2026, 7, 10))], ["NICE DINNER"])
+
     def test_new_merchant_needs_history_first(self):
         add_txn(self.conn, "FIRST EVER", -5000, date="2026-07-01")
         self.assertEqual(rp.new_merchants(self.conn, date(2026, 7, 10)), [])                   # no baseline yet
@@ -213,7 +228,26 @@ class TestTransferPairing(Base):
         self.t(+7000, 1, "2026-09-05")                                    # same account: not a real pair
         res = rp.pair_transfers(self.conn)
         self.assertEqual(res["pairs"], [])
-        self.assertEqual(len(res["unmatched"]), 5)
+        self.assertEqual(len(res["unmatched"]) + len(res["outside_range"]), 5)
+        self.assertEqual(len(res["unmatched"]), 2)                         # inside the other account's dates: worth a look
+
+    def test_legs_outside_the_other_accounts_dates_are_not_alarms(self):
+        # card payments from before the bank account's data begins: nothing is missing, the windows just don't overlap
+        add_txn(self.conn, "BANK ROW", -1000, acct=1, date="2026-09-01")
+        add_txn(self.conn, "BANK ROW", -1000, acct=1, date="2026-09-30")
+        self.t(+500000, 2, "2025-03-17", "PAYMENT - THANK YOU")            # card side, a year earlier than acct 1 starts
+        self.t(-123400, 1, "2026-09-10", "VISA WEB PAYMENT")               # inside acct 2's... no: after its data ends
+        res = rp.pair_transfers(self.conn)
+        self.assertEqual([t["merchant_key"] for t in res["outside_range"]].count("PAYMENT - THANK YOU"), 1)
+        self.assertNotIn("PAYMENT - THANK YOU", [t["merchant_key"] for t in res["unmatched"]])
+
+    def test_payments_to_a_card_that_was_never_imported_are_reported_as_uncounted(self):
+        self.t(-25000, 1, "2026-09-18", "CAPITAL ONE WEB MOBILE PMT")
+        self.t(-1000, 1, "2026-09-05")
+        self.t(+1000, 2, "2026-09-05")                                      # a normal pair
+        add_txn(self.conn, "X", -100, acct=2, date="2026-09-20")             # so acct 2's data spans the date
+        u = rp.uncounted_transfers(self.conn)
+        self.assertEqual((u["count"], u["cents"]), (1, 25000))
 
     def test_each_leg_is_used_once(self):
         self.t(-1000, 1, "2026-09-01")
@@ -221,6 +255,52 @@ class TestTransferPairing(Base):
         self.t(+1000, 2, "2026-09-02")
         res = rp.pair_transfers(self.conn)
         self.assertEqual((len(res["pairs"]), len(res["unmatched"])), (1, 1))
+
+
+class TestHeatmap(Base):
+    def setUp(self):
+        super().setUp()
+        for d, amt in [("2026-03-02", -1000), ("2026-03-03", -2000), ("2026-03-03", -500), ("2026-03-05", -3000),
+                       ("2026-03-06", -4000), ("2026-03-07", -175000)]:
+            add_txn(self.conn, "SHOP", amt, cat="Groceries", method="manual", date=d)
+        add_txn(self.conn, "XFER", -999900, cat="Transfer", method="manual", date="2026-03-04")     # never counts
+        add_txn(self.conn, "MYSTERY", -1500, date="2026-03-08")                                      # unreviewed outflow counts
+        add_txn(self.conn, "REFUND", +900, cat="Groceries", method="manual", date="2026-03-08")      # nets against that day
+
+    def test_days_are_zero_filled_totalled_and_exclude_transfers(self):
+        hm = rp.daily_spending(self.conn)
+        d = {x["date"]: x for x in hm["days"]}
+        self.assertEqual((hm["days"][0]["date"], hm["days"][-1]["date"], len(hm["days"])), ("2026-03-02", "2026-03-08", 7))
+        self.assertEqual((d["2026-03-03"]["cents"], d["2026-03-03"]["count"]), (2500, 2))
+        self.assertEqual((d["2026-03-04"]["cents"], d["2026-03-04"]["level"]), (0, 0))              # the transfer day is empty
+        self.assertEqual(d["2026-03-08"]["cents"], 1500 - 900)                                      # unreviewed outflow, net of that day's refund
+        self.assertEqual(hm["total"], 1000 + 2500 + 3000 + 4000 + 175000 + 1500 - 900)
+
+    def test_quantile_shading_keeps_one_huge_day_from_washing_out_the_rest(self):
+        q = {x["date"]: x["level"] for x in rp.daily_spending(self.conn)["days"]}
+        self.assertEqual(q["2026-03-07"], 5)                                                         # the mortgage-sized day
+        self.assertGreaterEqual(len({v for v in q.values() if v > 0}), 4)                            # others still spread across shades
+        lin = {x["date"]: x["level"] for x in rp.daily_spending(self.conn, method="linear")["days"]}
+        self.assertEqual({v for k, v in lin.items() if k != "2026-03-07" and v > 0}, {1})            # linear flattens everything else
+
+    def test_weekday_averages_and_validation(self):
+        hm = rp.daily_spending(self.conn)
+        self.assertEqual(len(hm["weekday_avg"]), 7)
+        self.assertEqual(hm["weekday_avg"][0], 1000)                                                 # Monday 2026-03-02
+        for kw in ({"method": "median"}, {"levels": 1}):
+            with self.assertRaises(rp.ReportError):
+                rp.daily_spending(self.conn, **kw)
+        self.assertEqual(rp.daily_spending(self.conn, "2030-01-01")["days"], [])
+
+
+class TestOutlierRobustness(Base):
+    def test_wide_swings_are_not_flagged_but_a_real_jump_is(self):
+        for m, a in zip(months(8), (-2000, -9000, -2500, -11000, -3000, -10000, -2800, -9500)):          # grocery-like spread
+            add_txn(self.conn, "KING SOOPERS", a, cat="Groceries", method="manual", date=f"{m}-10")
+        add_txn(self.conn, "KING SOOPERS", -12000, cat="Groceries", method="manual", date="2026-09-10")
+        self.assertEqual(rp.transaction_outliers(self.conn, date(2026, 9, 20)), [])                  # a big shop, but not a new high by a margin
+        add_txn(self.conn, "KING SOOPERS", -90000, cat="Groceries", method="manual", date="2026-09-15")
+        self.assertEqual([a.amount_cents for a in rp.transaction_outliers(self.conn, date(2026, 9, 20))], [90000])
 
 
 class TestReportCli(Base):

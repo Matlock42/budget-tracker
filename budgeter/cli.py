@@ -5,10 +5,12 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import bankmap
 from . import bootstrap as boot
 from . import categories as cats
 from . import engine
 from . import importer as imp
+from . import maintenance
 from . import reports as rp
 from . import review as rv
 from . import rules as rl
@@ -56,7 +58,48 @@ def ask(prompt: str) -> str:
 def cmd_init(a, ctx: Ctx):
     conn = connect(ctx.db_path)
     n = cats.seed_if_empty(conn, ctx.config / "categories.toml")
-    print(f"Database ready at {ctx.db_path}" + (f" ({n} categories loaded)" if n else " (already initialised)"))
+    bm = ""
+    if n and (ctx.config / "bank_category_map.toml").exists():
+        r = bankmap.load_toml(conn, ctx.config / "bank_category_map.toml")
+        bm = f", {r['loaded']} bank-category suggestions"
+    print(f"Database ready at {ctx.db_path}" + (f" ({n} categories loaded{bm})" if n else " (already initialised)"))
+
+
+def cmd_serve(a, ctx: Ctx):
+    from .web.server import serve
+    serve(ctx.home, a.port, not a.no_browser)
+
+
+def cmd_renormalize(a, ctx: Ctx):
+    conn = ctx.db()
+    r = maintenance.renormalize(conn, ctx.config, dry_run=a.dry_run)
+    print(f"{'DRY RUN - ' if a.dry_run else ''}{r['changed']} of {r['rows']} rows get a different merchant key"
+          + (" (nothing written)." if a.dry_run else "."))
+    if r["pairs"]:
+        table(["old key", "new key", "rows"], [(o[:38], n[:38], c) for o, n, c in r["pairs"][:30]])
+        if len(r["pairs"]) > 30:
+            print(f"... and {len(r['pairs']) - 30} more key changes")
+    if r["migrated"]:
+        print(f"\n{len(r['migrated'])} rule(s) {'would move' if a.dry_run else 'moved'} to the repaired key:")
+        table(["rule", "was", "now"], [(i, o[:36], n[:36]) for i, o, n in r["migrated"]])
+    lost = [x for x in r["affected_rules"]]
+    if lost:
+        print(f"\n{len(lost)} rule(s) match fewer rows under the new keys and need a look (`rules list`, then `rules rm ID` and re-save in `review`):")
+        table(["rule", "pattern", "matched", "now"], [(x["rule_id"], x["pattern"][:36], x["before"], x["after"]) for x in lost])
+    if r["engine"]:
+        e = r["engine"]
+        print(f"\nPending rows re-checked: {e['categorised']} categorised by rules, {e['suggested']} with a suggestion, {e['unresolved']} still need a category.")
+    if a.dry_run and r["changed"]:
+        print("\nRun again without --dry-run to apply. Categories you set are never changed.")
+
+
+def cmd_bank_map(a, ctx: Ctx):
+    conn = ctx.db()
+    if a.action == "load":
+        r = bankmap.load_toml(conn, ctx.config / "bank_category_map.toml")
+        print(f"Loaded {r['loaded']} bank-category suggestions." + (f" No suggestion for: {', '.join(r['skipped'])}." if r["skipped"] else ""))
+    else:
+        table(["bank category", "suggests"], [tuple(r) for r in bankmap.rows(conn)])
 
 
 def cmd_profiles(a, ctx: Ctx):
@@ -380,6 +423,8 @@ def cmd_bootstrap(a, ctx: Ctx):
         raise SystemExit(f"error: {e}")
     print(f"{'DRY RUN - ' if a.dry_run else ''}Bootstrap from {rep.rows_with_label} labelled rows:")
     print(f"  {rep.rows_assigned} rows {'would get' if a.dry_run else 'got'} your historic label as their category")
+    if rep.refined:
+        print(f"  {rep.refined} of them were refined by a more specific income rule (e.g. interest vs salary)")
     print(f"  {len(rep.rules_new)} new rules {'proposed' if a.dry_run else 'created'}"
           f"  ({rep.rules_existing} already existed)")
     for p, c, n in rep.rules_new[:25]:
@@ -514,6 +559,11 @@ def cmd_report(a, ctx: Ctx):
                 ("Net cash flow", money(s["net"]))])
             if s["unreviewed_count"]:
                 print(f"\n{s['unreviewed_count']} unreviewed rows are NOT inside any category above. Run `review`.")
+            u = rp.uncounted_transfers(conn, start, end)
+            if u["count"]:
+                print(f"\nNote: {u['count']} outgoing transfers ({money(u['cents'])}) have no matching account loaded, e.g. payments to a card "
+                      "you haven't imported. Whatever they paid for is missing from Spending, so net cash flow looks better than it is. "
+                      "See `report transfers`.")
         elif a.what == "categories":
             lines = rp.by_period(conn, start, end, a.by, a.account)
             periods = sorted({l.period for l in lines})
@@ -545,9 +595,19 @@ def cmd_report(a, ctx: Ctx):
         elif a.what == "flow":
             rows = rp.flow(conn, a.by, start, end, a.account)
             ma = rp.moving_average([r["net"] for r in rows], a.ma)
-            table(["period", "income", "expenses", "net", f"{a.ma}-period avg"],
-                  [(r["period"], money(r["income"]), money(-r["expenses"]), money(r["net"]), "" if m is None else money(round(m)))
+            table(["period", "income", "expenses", "net", f"{a.ma}-period avg", "savings rate"],
+                  [(r["period"], money(r["income"]), money(-r["expenses"]), money(r["net"]), "" if m is None else money(round(m)),
+                    "no income" if r["savings_rate"] is None else f"{r['savings_rate']:.0f}%")
                    for r, m in zip(rows, ma)])
+        elif a.what == "days":
+            hm = rp.daily_spending(conn, start, end, a.account)
+            if not hm["days"]:
+                print("No spending in that range.")
+                return
+            top = sorted(hm["days"], key=lambda d: -d["cents"])[:a.top]
+            table(["date", "spent", "rows"], [(d["date"], money(d["cents"]), d["count"]) for d in top])
+            names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            print("\nAverage per weekday:  " + "   ".join(f"{n} {money(v)}" for n, v in zip(names, hm["weekday_avg"])))
         elif a.what == "anomalies":
             res = rp.detect(conn, _today(a))
             for n in res["notes"]:
@@ -558,7 +618,8 @@ def cmd_report(a, ctx: Ctx):
                 print(f"[{an.severity:4}] {an.kind:14} {an.reason}   (ids: {', '.join(map(str, an.txn_ids[:6]))})")
         elif a.what == "transfers":
             res = rp.pair_transfers(conn, start, end)
-            print(f"{len(res['pairs'])} matched pairs, {len(res['unmatched'])} unmatched legs.")
+            print(f"{len(res['pairs'])} matched pairs, {len(res['unmatched'])} unmatched legs"
+                  f" (+{len(res['outside_range'])} outside the other accounts' date range, not an error).")
             if res["unmatched"]:
                 print("\nUnmatched (a missing import, or an account you haven't loaded):")
                 table(["id", "date", "account", "amount", "merchant key"],
@@ -665,15 +726,29 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_bootstrap)
 
     p = sub.add_parser("report", help="summary | categories | medical | fsa | anomalies | transfers")
-    p.add_argument("what", choices=["summary", "categories", "flow", "medical", "fsa", "anomalies", "transfers"])
+    p.add_argument("what", choices=["summary", "categories", "flow", "days", "medical", "fsa", "anomalies", "transfers"])
     p.add_argument("--from", dest="start", metavar="YYYY-MM-DD")
     p.add_argument("--to", dest="end", metavar="YYYY-MM-DD")
     p.add_argument("--by", choices=["week", "month", "quarter", "year"], default="month")
     p.add_argument("--account")
     p.add_argument("--plan", help="FSA plan name (default: the current one)")
+    p.add_argument("--top", type=int, default=10, help="how many days `report days` lists")
     p.add_argument("--ma", type=int, default=3, help="moving-average window for `report flow` (default 3)")
     p.add_argument("--as-of", help="pretend today is this date (YYYY-MM-DD)")
     p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("serve", help="run the local web interface (opens your browser)")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-browser", action="store_true", help="just print the link")
+    p.set_defaults(fn=cmd_serve)
+
+    p = sub.add_parser("renormalize", help="recompute merchant keys on existing rows after changing config/normalize.toml")
+    p.add_argument("--dry-run", action="store_true", help="show what would change; write nothing")
+    p.set_defaults(fn=cmd_renormalize)
+
+    p = sub.add_parser("bank-map", help="load / list the bank-category suggestion map")
+    p.add_argument("action", choices=["load", "list"])
+    p.set_defaults(fn=cmd_bank_map)
 
     p = sub.add_parser("fsa", help="add / list FSA plan years (election amount and dates)")
     p.add_argument("action", choices=["add", "list"])

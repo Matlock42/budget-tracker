@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from . import fuzzy
+from . import bankmap, fuzzy
 from .rules import first_match, load_rules
 
 
@@ -86,6 +86,14 @@ def compute(conn, reapply: bool = False, use_fuzzy: bool = True) -> Summary:
                 s.fuzzy_auto += 1
             else:
                 assigns[t["id"]] = Assign(t["id"], suggested_id=hit.category_id, note=hit.note)
+                s.suggested += 1
+    bank = bankmap.mapping(conn)
+    if bank:
+        for t in leftovers:                      # last resort, and only a suggestion
+            a = assigns[t["id"]]
+            cid = bank.get((t["bank_category"] or "").casefold())
+            if cid and a.category_id is None and a.suggested_id is None:
+                a.suggested_id, a.note = cid, f"bank category: {t['bank_category']}"
                 s.suggested += 1
     s.assignments = list(assigns.values())
     s.unresolved = sum(a.category_id is None for a in s.assignments)
