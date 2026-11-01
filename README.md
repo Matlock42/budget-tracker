@@ -58,31 +58,7 @@ fresh bank export) will duplicate rows, because the descriptions differ.
 
 `KING SOOPERS #9876 COLORADO SPRICO CARD# 1234 09/30/26 ...` -> `KING SOOPERS COLORADO SPRICO`.
 Cut markers, processor prefixes and strip patterns are all regexes in that file. The raw
-description is always stored untouched; the key is derived from it.
-
-Rules worth knowing when you edit it:
-
-- An asterisk followed by a plain word is the **merchant** (`PAR*SMOOTHIE KING`, `GOOGLE *YOUTUBE`). Only a token
-  containing a digit (`AMAZON.COM*5138C5DO1`) is treated as an order id and removed. Known processor prefixes
-  (`SQ *`, `TST*`, `PP*`, `PY *`, `PAR*`, `PAYPAL *`) are stripped from the start; add yours to `strip_prefixes`.
-- Store codes (1-3 letters then 2-5 digits: `SK18`, `CO063`, `F10217`) are removed so every location of a chain
-  groups together. Short names with one digit (`H2O`, `PS5`) are kept.
-
-**Keys are stored when a file is imported**, so changing this file does not touch rows you already have. After any
-edit, repair existing rows with:
-
-    python -m budgeter renormalize --dry-run    # list every key that would change, and which rules are affected
-    python -m budgeter renormalize
-
-Categories you set are never changed. A rule saved from an old key is moved to the repaired key when that is
-unambiguous; any rule that would match fewer rows is listed for you instead of being guessed at. Safe to repeat.
-
-If you customised `config/normalize.toml` before this release, apply three changes by hand: make the order-id
-pattern `'\*\s*(?=[A-Z0-9]*\d)[A-Z0-9]{5,}'`, add `'PAR\s*\*'` to `strip_prefixes`, and add the store-code pattern
-`'(?<![\w-])[A-Z]{1,3}\d{2,5}(?![\w-])'` to `strip_patterns`.
-
-Venmo payments show the recipient in the key (`VENMO <name> ...`). The full text was already in your database;
-the key now just stops hiding part of it. To keep people's names out of keys, add a strip pattern for them.
+description is always stored untouched; the key can be recomputed after tuning.
 
 ## Privacy
 
@@ -213,42 +189,9 @@ accounts' date range (a card payment from before your bank export begins) are no
 usually mean an account you haven't loaded, such as a second card. `report summary` warns when outgoing transfers
 have no match, because whatever they paid for is then missing from Spending.
 
-## The web interface
+## Try it today (no web interface yet)
 
-    python3 -m budgeter serve            # creates the database on first run, prints a private link, opens your browser
-    python -m budgeter serve --port 9000 --no-browser
-
-Open the printed link (it ends in `#t=...`, a key for this session). Everything runs on your computer; nothing is
-sent anywhere. The first run creates `data/budget.db` with your categories, bank-category suggestions and the
-starter rules.
-
-| Screen | What it does |
-|---|---|
-| **Dashboard** | Net cash flow with a moving average, income against expenses, category trends (top 5 or your choice), savings rate, a GitHub-style calendar heatmap of spending by day, movers, top merchants. Week or month, with range presets. Every card has **Expand** for a larger chart with options and a values table. Notices say plainly when the picture is incomplete (rows with no category, payments to a card that was never imported). |
-| **Overview** | One month as a ledger: income by category, spending by category over three months, unreviewed money kept separate, medical and FSA. |
-| **Transactions** | Search and filter, change any category from a dropdown. Every change can be undone. |
-| **Review** | One decision per merchant. Keyboard first: `j`/`k` move, `/` or `c` choose a category, type to filter, arrows pick, `Enter` applies, `s` skips, `u` undoes. Optionally saves a rule, with an editable pattern and a preview of what it would match. Held merchants (paper checks) are decided row by row. |
-| **Import** | Choose a CSV, see exactly what will happen (recognised profile, new and duplicate rows, first rows as understood, warnings), name any new card once, then confirm. An unrecognised format gets a drafted profile you can edit and save. Import history below. |
-
-Checks, Rules, Categories and Settings appear in the sidebar marked "Soon"; use the command line for those for now.
-
-**Appearance:** Solarized dark by default with a light theme and a compact density option (buttons in the sidebar).
-System font stacks only, so nothing is downloaded. Both themes are checked against WCAG AA contrast in the browser tests.
-
-**Security.** The server binds to 127.0.0.1 only. Any website you visit can send requests to localhost, so every API
-call needs the random key from your link (held in the tab's session storage, never in a cookie), the Host header must
-be the local address (blocks DNS rebinding), no CORS headers are sent, POSTs must be JSON or a raw CSV, and a strict
-Content-Security-Policy forbids inline scripts and styles. Uploaded files are staged in `data/staging` and deleted
-after import or after a day.
-
-**Tests.** `python -m unittest discover -s tests` covers the engine, the API and the server's security checks.
-`python tests/e2e_web.py --home COPY_OF_YOUR_PROJECT` drives every screen in a real browser (needs Playwright and
-Chromium; it modifies the database it is given, so use a copy). It checks keyboard paths, both themes, a phone width,
-text contrast across rendered pages, empty first-run states and the absence of console errors.
-
-## Command line
-
-Everything in the web interface is also available from the command line.
+The command-line tool is complete; the web interface is not built yet (only a design preview exists).
 
     python -m budgeter init                                  # create the database and categories
     python -m budgeter rules import config/starter_rules.csv # transfers, salary, interest, fees, FSA, checks

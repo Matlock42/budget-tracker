@@ -10,7 +10,6 @@ from . import bootstrap as boot
 from . import categories as cats
 from . import engine
 from . import importer as imp
-from . import maintenance
 from . import reports as rp
 from . import review as rv
 from . import rules as rl
@@ -63,34 +62,6 @@ def cmd_init(a, ctx: Ctx):
         r = bankmap.load_toml(conn, ctx.config / "bank_category_map.toml")
         bm = f", {r['loaded']} bank-category suggestions"
     print(f"Database ready at {ctx.db_path}" + (f" ({n} categories loaded{bm})" if n else " (already initialised)"))
-
-
-def cmd_serve(a, ctx: Ctx):
-    from .web.server import serve
-    serve(ctx.home, a.port, not a.no_browser)
-
-
-def cmd_renormalize(a, ctx: Ctx):
-    conn = ctx.db()
-    r = maintenance.renormalize(conn, ctx.config, dry_run=a.dry_run)
-    print(f"{'DRY RUN - ' if a.dry_run else ''}{r['changed']} of {r['rows']} rows get a different merchant key"
-          + (" (nothing written)." if a.dry_run else "."))
-    if r["pairs"]:
-        table(["old key", "new key", "rows"], [(o[:38], n[:38], c) for o, n, c in r["pairs"][:30]])
-        if len(r["pairs"]) > 30:
-            print(f"... and {len(r['pairs']) - 30} more key changes")
-    if r["migrated"]:
-        print(f"\n{len(r['migrated'])} rule(s) {'would move' if a.dry_run else 'moved'} to the repaired key:")
-        table(["rule", "was", "now"], [(i, o[:36], n[:36]) for i, o, n in r["migrated"]])
-    lost = [x for x in r["affected_rules"]]
-    if lost:
-        print(f"\n{len(lost)} rule(s) match fewer rows under the new keys and need a look (`rules list`, then `rules rm ID` and re-save in `review`):")
-        table(["rule", "pattern", "matched", "now"], [(x["rule_id"], x["pattern"][:36], x["before"], x["after"]) for x in lost])
-    if r["engine"]:
-        e = r["engine"]
-        print(f"\nPending rows re-checked: {e['categorised']} categorised by rules, {e['suggested']} with a suggestion, {e['unresolved']} still need a category.")
-    if a.dry_run and r["changed"]:
-        print("\nRun again without --dry-run to apply. Categories you set are never changed.")
 
 
 def cmd_bank_map(a, ctx: Ctx):
@@ -736,15 +707,6 @@ def main(argv=None) -> int:
     p.add_argument("--ma", type=int, default=3, help="moving-average window for `report flow` (default 3)")
     p.add_argument("--as-of", help="pretend today is this date (YYYY-MM-DD)")
     p.set_defaults(fn=cmd_report)
-
-    p = sub.add_parser("serve", help="run the local web interface (opens your browser)")
-    p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--no-browser", action="store_true", help="just print the link")
-    p.set_defaults(fn=cmd_serve)
-
-    p = sub.add_parser("renormalize", help="recompute merchant keys on existing rows after changing config/normalize.toml")
-    p.add_argument("--dry-run", action="store_true", help="show what would change; write nothing")
-    p.set_defaults(fn=cmd_renormalize)
 
     p = sub.add_parser("bank-map", help="load / list the bank-category suggestion map")
     p.add_argument("action", choices=["load", "list"])

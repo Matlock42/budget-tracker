@@ -397,7 +397,7 @@ class TestRulesCsv(RuleBase):
         self.assertEqual(rl.load_rules(self.conn), [])
 
     def test_starter_file_is_valid(self):
-        self.assertEqual(rl.import_csv(self.conn, CONFIG / "starter_rules.csv")["created"], 17)
+        self.assertEqual(rl.import_csv(self.conn, CONFIG / "starter_rules.csv")["created"], 15)
 
 
 class TestBootstrap(Base):

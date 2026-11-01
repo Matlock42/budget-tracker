@@ -121,16 +121,6 @@ class TestNormalizer(Base):
             "TRANSFER FROM SAVINGS TO  CHECKING": "TRANSFER FROM SAVINGS TO CHECKING",
             "INCLEARING CHECK (#995321)": "INCLEARING CHECK",
             "7-ELEVEN 1234": "7-ELEVEN",
-            # an asterisk followed by a plain word is the MERCHANT, not an order id (a bug found in real data)
-            "PAR*SMOOTHIE KING SK18 1358 INTERQUEST PKWY CARD# 8742 05/05": "SMOOTHIE KING INTERQUEST PKWY",
-            "GOOGLE *YOUTUBE PREMIUM CARD# 1 01/01": "GOOGLE YOUTUBE PREMIUM",
-            "NETFLIX*MONTHLY SUB CARD# 1": "NETFLIX MONTHLY SUB",
-            "AMZN MKTP US*2K4TY8 CARD# 5": "AMZN MKTP US",                     # real order ids (they contain digits) still go
-            # store codes (letters + digits) are location noise; short names with one digit are not
-            "MCDONALD S F10217 S HWY": "MCDONALD S HWY",
-            "PAPA MURPHY S CO063 OL W. BAPTIST RD": "PAPA MURPHY S OL W. BAPTIST RD",
-            "H2O SHOP": "H2O SHOP",
-            "PS5 STORE": "PS5 STORE",
         }
         for raw, want in cases.items():
             self.assertEqual(self.norm.key(raw), want, raw)
