@@ -63,7 +63,10 @@ def cmd_init(a, ctx: Ctx):
         bm = f", {r['loaded']} bank-category suggestions"
     print(f"Database ready at {ctx.db_path}" + (f" ({n} categories loaded{bm})" if n else " (already initialised)"))
 
-
+def cmd_serve(a, ctx: Ctx):
+    from .web.server import serve
+    serve(ctx.home, a.port, not a.no_browser)
+    
 def cmd_bank_map(a, ctx: Ctx):
     conn = ctx.db()
     if a.action == "load":
@@ -707,6 +710,11 @@ def main(argv=None) -> int:
     p.add_argument("--ma", type=int, default=3, help="moving-average window for `report flow` (default 3)")
     p.add_argument("--as-of", help="pretend today is this date (YYYY-MM-DD)")
     p.set_defaults(fn=cmd_report)
+    
+    p = sub.add_parser("serve", help="run the local web interface (opens your browser)")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-browser", action="store_true", help="just print the link")
+    p.set_defaults(fn=cmd_serve)
 
     p = sub.add_parser("bank-map", help="load / list the bank-category suggestion map")
     p.add_argument("action", choices=["load", "list"])
